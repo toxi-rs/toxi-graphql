@@ -22,9 +22,17 @@ futures = "0.3"
 http-body-util = "0.1.3"
 
 # Toxi dependencies
-toxi-core = { version = "3", path = "../toxi-core" }
-toxi-db = { version = "3", optional = true, path = "../toxi-db" }
+toxi-core = { version = "3" }
+toxi-db = { version = "3", optional = true }
 
 [features]
 default = ["database"]
 database = ["dep:toxi-db"]
+
+# Local development builds against the tree, not the registry. A patch
+# section only applies when this crate is the root being built, so it does
+# not follow the crate into anyone else's build - unlike a path on the
+# dependency itself, which makes the crate unusable as a git dependency.
+[patch.crates-io]
+toxi-core = { path = "../toxi-core" }
+toxi-db = { path = "../toxi-db" }
