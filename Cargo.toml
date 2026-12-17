@@ -6,6 +6,8 @@ authors = ["Meshack Bahati Ouma <bahatikylemeshack@gmail.com>"]
 description = "GraphQL integration for Toxi web framework with schema generation and resolvers"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/toxi-rs/toxi-graphql"
+homepage = "https://rust-toxi.dev"
+documentation = "https://rust-toxi.dev/docs/toxi-graphql"
 keywords = ["graphql", "api", "web", "schema"]
 categories = ["web-programming", "api-bindings"]
 
