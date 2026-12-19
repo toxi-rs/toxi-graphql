@@ -89,8 +89,9 @@ impl GraphQLHandler {
                 )))?
                 .map_err(toxi_core::Error::InternalServerError)?;
                 
-                // Return JSON response
-                Ok(toxi_core::ToxiResponse::json(value))
+                // Annotated because `?` only constrains E to `From<Error>`,
+                // which leaves it ambiguous.
+                Ok::<_, toxi_core::Error>(toxi_core::ToxiResponse::json(value))
             }
         });
         
@@ -99,7 +100,7 @@ impl GraphQLHandler {
             let endpoint = endpoint;
             async move {
                 let html = juniper::http::playground::playground_source(endpoint, None);
-                Ok(toxi_core::ToxiResponse::html(html))
+                Ok::<_, toxi_core::Error>(toxi_core::ToxiResponse::html(html))
             }
         });
         
