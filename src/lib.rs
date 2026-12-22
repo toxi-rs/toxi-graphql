@@ -1,6 +1,27 @@
 //! GraphQL integration for Toxi
 //!
-//! Provides GraphQL API capabilities with automatic schema generation
+//! Mounts any Juniper schema on a Toxi router. The schema, its roots and its
+//! context are the application's own types; this crate only carries requests
+//! to them.
+//!
+//! ```ignore
+//! struct Blog { posts: Vec<String> }
+//! impl juniper::Context for Blog {}
+//!
+//! struct Query;
+//! #[juniper::graphql_object(Context = Blog)]
+//! impl Query {
+//!     fn posts(ctx: &Blog) -> Vec<String> { ctx.posts.clone() }
+//! }
+//!
+//! let schema = juniper::RootNode::new(
+//!     Query,
+//!     juniper::EmptyMutation::<Blog>::new(),
+//!     juniper::EmptySubscription::<Blog>::new(),
+//! );
+//! let handler = GraphQLHandler::with_context(schema, || Blog { posts: vec![] });
+//! handler.mount(app.router_mut())?;
+//! ```
 
 /// Schema definitions for GraphQL.
 pub mod schema;
@@ -9,93 +30,139 @@ pub mod resolver;
 /// GraphQL request context.
 pub mod context;
 
-/// Re-export of the schema type.
+/// Re-export of the built-in schema type.
 pub use schema::GraphQLSchema;
-/// Re-export of the context type.
+/// Re-export of the built-in context type.
 pub use context::Context;
 /// Re-export of resolver traits and types.
 pub use resolver::{ResolverExtension, ResolverRegistry};
 
-use toxi_core::{Router, Result};
-use juniper::RootNode;
-use http_body_util::BodyExt;
+use std::sync::Arc;
 
-/// GraphQL handler for Toxi
-pub struct GraphQLHandler {
-    schema: std::sync::Arc<RootNode<'static, schema::QueryRoot, schema::MutationRoot, juniper::EmptySubscription<Context>>>,
-    context_factory: std::sync::Arc<dyn Fn() -> Context + Send + Sync>,
+use http_body_util::BodyExt;
+use juniper::{DefaultScalarValue, GraphQLType, RootNode};
+use toxi_core::{Router, Result};
+
+/// Serves a Juniper schema over HTTP.
+///
+/// `Q`, `M` and `Sub` are the application's own root types. The context type
+/// comes from the query root, which is where Juniper keeps it.
+pub struct GraphQLHandler<Q, M, Sub>
+where
+    Q: GraphQLType<DefaultScalarValue>,
+    M: GraphQLType<DefaultScalarValue, Context = Q::Context>,
+    Sub: GraphQLType<DefaultScalarValue, Context = Q::Context>,
+{
+    schema: Arc<RootNode<'static, Q, M, Sub>>,
+    context_factory: Arc<dyn Fn() -> Q::Context + Send + Sync>,
+    extensions: Arc<ResolverRegistry<Q::Context>>,
 }
 
-impl GraphQLHandler {
-    /// Create a new `GraphQLHandler` with the given schema.
-    pub fn new(schema: RootNode<'static, schema::QueryRoot, schema::MutationRoot, juniper::EmptySubscription<Context>>) -> Self {
+impl<Q, M, Sub> GraphQLHandler<Q, M, Sub>
+where
+    Q: GraphQLType<DefaultScalarValue> + Send + Sync + 'static,
+    Q::Context: Send + Sync + 'static,
+    M: GraphQLType<DefaultScalarValue, Context = Q::Context> + Send + Sync + 'static,
+    Sub: GraphQLType<DefaultScalarValue, Context = Q::Context> + Send + Sync + 'static,
+    Q::TypeInfo: Send + Sync,
+    M::TypeInfo: Send + Sync,
+    Sub::TypeInfo: Send + Sync,
+{
+    /// Serve `schema`, building a fresh default context per request.
+    pub fn new(schema: RootNode<'static, Q, M, Sub>) -> Self
+    where
+        Q::Context: Default,
+    {
+        Self::with_context(schema, Q::Context::default)
+    }
+
+    /// Serve `schema`, building the context per request with `factory`.
+    pub fn with_context(
+        schema: RootNode<'static, Q, M, Sub>,
+        factory: impl Fn() -> Q::Context + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            schema: std::sync::Arc::new(schema),
-            context_factory: std::sync::Arc::new(Context::new),
+            schema: Arc::new(schema),
+            context_factory: Arc::new(factory),
+            extensions: Arc::new(ResolverRegistry::new()),
         }
     }
 
-    /// Configure custom context factory used per request.
+    /// Replace the per-request context factory.
     pub fn with_context_factory(
         mut self,
-        factory: impl Fn() -> Context + Send + Sync + 'static,
+        factory: impl Fn() -> Q::Context + Send + Sync + 'static,
     ) -> Self {
-        self.context_factory = std::sync::Arc::new(factory);
+        self.context_factory = Arc::new(factory);
         self
     }
 
-    /// Mount GraphQL endpoint to router
+    /// Replace the resolver extensions run around each request.
+    pub fn with_extensions(mut self, extensions: ResolverRegistry<Q::Context>) -> Self {
+        self.extensions = Arc::new(extensions);
+        self
+    }
+
+    /// Mount the GraphQL endpoint at `/graphql`.
     pub fn mount(&self, router: &mut Router) -> Result<()> {
         self.mount_at(router, "/graphql")
     }
 
-    /// Mount GraphQL endpoint to router at a custom path.
+    /// Mount the GraphQL endpoint at a custom path.
     pub fn mount_at(&self, router: &mut Router, endpoint: &'static str) -> Result<()> {
         let schema = self.schema.clone();
         let context_factory = self.context_factory.clone();
-        
-        // POST endpoint for GraphQL queries
+        let extensions = self.extensions.clone();
+
         router.post(endpoint, move |req: toxi_core::ToxiRequest| {
             let schema = schema.clone();
             let context_factory = context_factory.clone();
+            let extensions = extensions.clone();
             async move {
-                // Read request body
-                let body_bytes = req.into_body()
+                let body_bytes = req
+                    .into_body()
                     .collect()
                     .await
-                    .map_err(|e| toxi_core::Error::BadRequest(format!("Failed to read body: {}", e)))?
+                    .map_err(|e| {
+                        toxi_core::Error::BadRequest(format!("Failed to read body: {e}"))
+                    })?
                     .to_bytes();
-                
-                // Parse GraphQL request (single or batch)
-                let graphql_request: juniper::http::GraphQLBatchRequest = serde_json::from_slice(&body_bytes)
-                    .map_err(|e| toxi_core::Error::BadRequest(format!("Invalid GraphQL request: {}", e)))?;
-                
-                // Create context
+
+                let graphql_request: juniper::http::GraphQLBatchRequest =
+                    serde_json::from_slice(&body_bytes).map_err(|e| {
+                        toxi_core::Error::BadRequest(format!("Invalid GraphQL request: {e}"))
+                    })?;
+
+                let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
                 let context = (context_factory)();
+                extensions.notify_before(&body_text, &context);
 
                 // Execute the query off the async worker. Juniper execution
                 // is synchronous and CPU-bound, so running it inline would
                 // block the Tokio worker for the full query duration and
                 // stall unrelated connections sharing that worker. The
                 // response borrows the request, with the consequence that
-                // it is resolved to owned JSON before crossing back.
-                let value: serde_json::Value = tokio::task::spawn_blocking(move || {
+                // it is resolved to owned JSON before crossing back. The
+                // context comes back out so the after hooks can see it.
+                let (value, context) = tokio::task::spawn_blocking(move || {
                     let response = graphql_request.execute_sync(&schema, &context);
-                    serde_json::to_value(&response).map_err(|e| e.to_string())
+                    let json = serde_json::to_value(&response).map_err(|e| e.to_string());
+                    (json, context)
                 })
                 .await
-                .map_err(|e| toxi_core::Error::InternalServerError(format!(
-                    "GraphQL execution failed: {e}"
-                )))?
-                .map_err(toxi_core::Error::InternalServerError)?;
-                
+                .map_err(|e| {
+                    toxi_core::Error::InternalServerError(format!("GraphQL execution failed: {e}"))
+                })?;
+
+                let value = value.map_err(toxi_core::Error::InternalServerError)?;
+                extensions.notify_after(&body_text, &context);
+
                 // Annotated because `?` only constrains E to `From<Error>`,
                 // which leaves it ambiguous.
                 Ok::<_, toxi_core::Error>(toxi_core::ToxiResponse::json(value))
             }
         });
-        
-        // GET endpoint for GraphQL playground
+
         router.get(endpoint, move |_req: toxi_core::ToxiRequest| {
             let endpoint = endpoint;
             async move {
@@ -103,13 +170,17 @@ impl GraphQLHandler {
                 Ok::<_, toxi_core::Error>(toxi_core::ToxiResponse::html(html))
             }
         });
-        
+
         Ok(())
     }
 }
 
-/// Create a default GraphQL handler
-pub fn create_handler() -> GraphQLHandler {
+/// Handler for the small built-in schema in [`schema`].
+pub fn create_handler() -> GraphQLHandler<
+    schema::QueryRoot,
+    schema::MutationRoot,
+    juniper::EmptySubscription<Context>,
+> {
     GraphQLHandler::new(schema::create_schema())
 }
 
