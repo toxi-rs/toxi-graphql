@@ -1,27 +1,67 @@
-//! GraphQL integration for Toxi
+//! GraphQL integration for Toxi.
 //!
-//! Mounts any Juniper schema on a Toxi router. The schema, its roots and its
-//! context are the application's own types; this crate only carries requests
-//! to them.
+//! Mounts any [Juniper] schema on a Toxi router, and the GraphQL playground
+//! alongside it. The schema, its roots and its context are the
+//! application's own types; this crate carries requests to them and
+//! serialises what comes back.
 //!
-//! ```ignore
-//! struct Blog { posts: Vec<String> }
+//! The only trait your application implements is Juniper's
+//! [`juniper::Context`]. There is no Toxi trait to implement, no derive to
+//! add and no wrapper type to put your schema inside.
+//!
+//! ```rust
+//! use juniper::{EmptyMutation, EmptySubscription, RootNode};
+//! use toxi_core::Router;
+//! use toxi_graphql::GraphQLHandler;
+//!
+//! // Your context. The only trait it implements comes from Juniper.
+//! struct Blog {
+//!     posts: Vec<String>,
+//! }
 //! impl juniper::Context for Blog {}
 //!
 //! struct Query;
+//!
 //! #[juniper::graphql_object(Context = Blog)]
 //! impl Query {
-//!     fn posts(ctx: &Blog) -> Vec<String> { ctx.posts.clone() }
+//!     fn posts(ctx: &Blog) -> Vec<String> {
+//!         ctx.posts.clone()
+//!     }
+//!
+//!     fn post_count(ctx: &Blog) -> i32 {
+//!         ctx.posts.len() as i32
+//!     }
 //! }
 //!
-//! let schema = juniper::RootNode::new(
+//! let schema = RootNode::new(
 //!     Query,
-//!     juniper::EmptyMutation::<Blog>::new(),
-//!     juniper::EmptySubscription::<Blog>::new(),
+//!     EmptyMutation::<Blog>::new(),
+//!     EmptySubscription::<Blog>::new(),
 //! );
-//! let handler = GraphQLHandler::with_context(schema, || Blog { posts: vec![] });
-//! handler.mount(app.router_mut())?;
+//!
+//! // One context per request, built by this closure.
+//! let handler = GraphQLHandler::with_context(schema, || Blog {
+//!     posts: vec!["hello".to_string()],
+//! });
+//!
+//! let mut router = Router::new();
+//! handler.mount(&mut router).unwrap();
 //! ```
+//!
+//! `mount` registers two routes on one path: `POST` executes a query or a
+//! batch of them, `GET` serves the playground. [`GraphQLHandler::mount_at`]
+//! takes the path to use instead of `/graphql`.
+//!
+//! Execution runs on [`tokio::task::spawn_blocking`]. Juniper's executor is
+//! synchronous, so running it on the async worker would hold that worker
+//! for the length of the query and stall every other connection sharing it.
+//!
+//! Subscriptions need a websocket transport, and nothing here serves one. A
+//! schema may declare a subscription root, and queries and mutations
+//! against it work; the subscriptions themselves are not reachable over
+//! this endpoint.
+//!
+//! [Juniper]: https://docs.rs/juniper
 
 /// Schema definitions for GraphQL.
 pub mod schema;
@@ -182,6 +222,14 @@ pub fn create_handler() -> GraphQLHandler<
     juniper::EmptySubscription<Context>,
 > {
     GraphQLHandler::new(schema::create_schema())
+}
+
+/// The README is compiled by `cargo test --doc`, so an example that stops
+/// compiling fails the build rather than the reader.
+#[cfg(doctest)]
+mod prose {
+    #[doc = include_str!("../README.md")]
+    pub struct Readme;
 }
 
 #[cfg(test)]

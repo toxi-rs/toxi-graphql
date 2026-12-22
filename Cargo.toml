@@ -27,6 +27,10 @@ http-body-util = "0.1.3"
 toxi-core = { version = "4" }
 toxi-db = { version = "4", optional = true }
 
+[dev-dependencies]
+# The README's quick start builds an Application, which takes a Config.
+toxi-config = { version = "4" }
+
 [features]
 default = ["database"]
 database = ["dep:toxi-db"]
