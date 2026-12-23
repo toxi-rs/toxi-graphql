@@ -42,15 +42,21 @@
 //! // One context per request, built by this closure.
 //! let handler = GraphQLHandler::with_context(schema, || Blog {
 //!     posts: vec!["hello".to_string()],
-//! });
+//! })
+//! .with_playground(cfg!(debug_assertions));
 //!
 //! let mut router = Router::new();
 //! handler.mount(&mut router).unwrap();
 //! ```
 //!
-//! `mount` registers two routes on one path: `POST` executes a query or a
-//! batch of them, `GET` serves the playground. [`GraphQLHandler::mount_at`]
-//! takes the path to use instead of `/graphql`.
+//! `mount` registers `POST` on the path, which executes a query or a batch
+//! of them. [`GraphQLHandler::mount_at`] takes the path to use instead of
+//! `/graphql`.
+//!
+//! The playground is a second route, `GET` on the same path, and it is off
+//! unless [`GraphQLHandler::with_playground`] turns it on. It introspects
+//! the whole schema, so it is opt in rather than something a deployment
+//! has to remember to take away.
 //!
 //! Execution runs on [`tokio::task::spawn_blocking`]. Juniper's executor is
 //! synchronous, so running it on the async worker would hold that worker
@@ -96,6 +102,7 @@ where
     schema: Arc<RootNode<'static, Q, M, Sub>>,
     context_factory: Arc<dyn Fn() -> Q::Context + Send + Sync>,
     extensions: Arc<ResolverRegistry<Q::Context>>,
+    playground: bool,
 }
 
 impl<Q, M, Sub> GraphQLHandler<Q, M, Sub>
@@ -125,7 +132,31 @@ where
             schema: Arc::new(schema),
             context_factory: Arc::new(factory),
             extensions: Arc::new(ResolverRegistry::new()),
+            playground: false,
         }
+    }
+
+    /// Serve the playground on `GET` as well as the endpoint on `POST`.
+    ///
+    /// Off unless you turn it on. The playground is an introspection UI
+    /// over the whole schema, which is not something to put on a public
+    /// endpoint by accident, and this crate has no way to tell a
+    /// development deployment from a production one: reading an
+    /// environment variable would make the safe state depend on that
+    /// variable being set, so a fresh production container with nothing
+    /// set would serve it. Asking for it is one line, and nothing turns
+    /// it on for you.
+    ///
+    /// ```rust
+    /// # use juniper::{EmptyMutation, EmptySubscription, RootNode};
+    /// # use toxi_core::Router;
+    /// # use toxi_graphql::create_handler;
+    /// let handler = create_handler().with_playground(cfg!(debug_assertions));
+    /// # let _ = handler;
+    /// ```
+    pub fn with_playground(mut self, enabled: bool) -> Self {
+        self.playground = enabled;
+        self
     }
 
     /// Replace the per-request context factory.
@@ -203,13 +234,17 @@ where
             }
         });
 
-        router.get(endpoint, move |_req: toxi_core::ToxiRequest| {
-            let endpoint = endpoint;
-            async move {
-                let html = juniper::http::playground::playground_source(endpoint, None);
-                Ok::<_, toxi_core::Error>(toxi_core::ToxiResponse::html(html))
-            }
-        });
+        // No route at all rather than a route that refuses: an endpoint
+        // that answers GET differently is itself a hint there is one.
+        if self.playground {
+            router.get(endpoint, move |_req: toxi_core::ToxiRequest| {
+                let endpoint = endpoint;
+                async move {
+                    let html = juniper::http::playground::playground_source(endpoint, None);
+                    Ok::<_, toxi_core::Error>(toxi_core::ToxiResponse::html(html))
+                }
+            });
+        }
 
         Ok(())
     }
@@ -248,6 +283,36 @@ mod tests {
             ctx.insert_extension("request_id".to_string(), "abc".to_string());
             ctx
         });
+    }
+
+    async fn get_graphql(handler_playground: bool) -> toxi_core::Result<toxi_core::ToxiResponse> {
+        let mut router = toxi_core::Router::new();
+        create_handler()
+            .with_playground(handler_playground)
+            .mount(&mut router)
+            .expect("mount");
+
+        let req = hyper::Request::builder()
+            .method("GET")
+            .uri("/graphql")
+            .body(toxi_core::Body::default())
+            .expect("a GET with an empty body is valid");
+        router.handle(req).await
+    }
+
+    #[tokio::test]
+    async fn the_playground_is_not_served_unless_it_is_asked_for() {
+        match get_graphql(false).await {
+            Err(toxi_core::Error::MethodNotAllowed(_)) => {}
+            Err(other) => panic!("expected GET to be unrouted, got {other:?}"),
+            Ok(response) => panic!("GET was answered with {}", response.status()),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_playground_is_served_once_it_is() {
+        let response = get_graphql(true).await.expect("the playground route answers");
+        assert_eq!(response.status(), 200);
     }
 
     #[test]

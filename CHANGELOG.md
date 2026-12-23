@@ -18,6 +18,17 @@ which remains the full documentation hub.
 
 ### Added
 
+- `GraphQLHandler::with_playground`, and the playground is off until it is
+  called. `mount` registered the playground on `GET` unconditionally with
+  no way to turn it off, so every mounted endpoint shipped an
+  introspection UI over the whole schema and the only way to keep one off
+  a production deployment was to put middleware in front of it or not
+  mount the handler. With it off no `GET` route is registered at all, so
+  the endpoint answers `POST` and nothing else. Off by default rather than
+  off outside development because the crate cannot tell the two apart:
+  reading an environment variable would mean a production container with
+  nothing set serves the playground.
+
 - `GraphQLHandler::with_context`, taking a schema and a per-request
   context factory, for contexts that have no `Default`.
 - `GraphQLHandler::with_extensions`, which attaches a `ResolverRegistry`
