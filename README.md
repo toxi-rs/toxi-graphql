@@ -1,66 +1,29 @@
 # toxi-graphql
 
-Mounts a [Juniper](https://docs.rs/juniper) GraphQL endpoint, and
-optionally its playground, on a Toxi router.
+Serve a [Juniper](https://docs.rs/juniper) GraphQL schema from a Toxi
+router, with an optional playground page for trying queries in the browser.
+
+## Install
 
 ```toml
 [dependencies]
 toxi-graphql = "4"
+juniper = "0.15"
 ```
 
-Through the facade it is the `graphql` feature, which left `default` in
-4.0.0:
+Or through the facade:
 
 ```toml
 toxi = { version = "4", features = ["graphql"] }
 ```
 
-## Contents
+## Quick start
 
-- [The shortest thing that works](#the-shortest-thing-that-works)
-- [Serving your own schema](#serving-your-own-schema)
-- [The context](#the-context)
-- [Where it mounts, and what each method does](#where-it-mounts-and-what-each-method-does)
-- [Batching](#batching)
-- [The playground](#the-playground)
-- [Resolver extensions](#resolver-extensions)
-- [This crate's own Context type](#this-crates-own-context-type)
-- [Errors](#errors)
-- [Subscriptions](#subscriptions)
-
-## The shortest thing that works
-
-```rust,no_run
-use toxi_config::Config;
-use toxi_core::{Application, Result};
-use toxi_graphql::create_handler;
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut app = Application::new(Config::load().unwrap_or_default());
-    create_handler().mount(app.router_mut()).unwrap();
-    app.run().await
-}
-```
-
-`create_handler` serves the small built-in schema in `toxi_graphql::schema`:
-a `apiVersion` and `healthCheck` query, and an `addTodo` mutation. It is
-there so you can check the endpoint is wired up before you have a schema of
-your own. It is not meant to be the schema you ship.
-
-## Serving your own schema
-
-`GraphQLHandler<Q, M, Sub>` is generic over the three root types. The
-context type is not a fourth parameter: it is read off the query root, as
-`Q::Context`, which is where Juniper keeps it. So the schema you mount is
-the one you wrote, over your own context.
-
-**The only trait your application implements is `juniper::Context`.** There
-is no Toxi trait, no derive from this crate, and no wrapper to put the
-schema inside.
+Write a schema with Juniper, give the handler a way to build your context,
+and mount it.
 
 ```rust
-use juniper::{EmptyMutation, EmptySubscription, RootNode};
+use juniper::{EmptySubscription, RootNode};
 use toxi_core::Router;
 use toxi_graphql::GraphQLHandler;
 
@@ -68,7 +31,6 @@ struct Blog {
     posts: Vec<String>,
 }
 
-// Juniper's trait. Nothing in this crate asks for anything else.
 impl juniper::Context for Blog {}
 
 struct Query;
@@ -101,22 +63,36 @@ let handler = GraphQLHandler::with_context(schema, || Blog {
 
 let mut router = Router::new();
 handler.mount(&mut router).unwrap();
-# let _ = EmptyMutation::<Blog>::new();
 ```
 
-## The context
+This serves `POST /graphql`. The only trait you implement is Juniper's
+`juniper::Context`.
 
-A fresh context is built for every request, by a factory the handler holds.
-There are three ways to give it one.
+To check the wiring before you have a schema, `create_handler()` mounts a
+small built-in one with `apiVersion` and `healthCheck` queries:
 
-| Constructor | When | Requires |
-|---|---|---|
-| `GraphQLHandler::new(schema)` | the context can build itself | `Q::Context: Default` |
-| `GraphQLHandler::with_context(schema, factory)` | anything else | nothing |
-| `handler.with_context_factory(factory)` | swapping the factory on a handler you already have | nothing |
+```rust,no_run
+use toxi_config::Config;
+use toxi_core::{Application, Result};
+use toxi_graphql::create_handler;
 
-`with_context` is the one to reach for when the context carries a database
-pool, a request-scoped cache or anything else with no sensible `Default`:
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut app = Application::new(Config::load().unwrap_or_default());
+    create_handler().mount(app.router_mut()).unwrap();
+    app.run().await
+}
+```
+
+## Building the context
+
+A new context is built for every request.
+
+| Constructor | Use it when |
+|---|---|
+| `GraphQLHandler::new(schema)` | your context implements `Default` |
+| `GraphQLHandler::with_context(schema, factory)` | it needs something passed in, like a pool |
+| `handler.with_context_factory(factory)` | you want to swap the factory on an existing handler |
 
 ```rust
 # use juniper::{EmptyMutation, EmptySubscription, RootNode};
@@ -146,20 +122,17 @@ let schema = RootNode::new(
     EmptySubscription::<Ctx>::new(),
 );
 
-// The closure is `Fn`, so it is called once per request and must not
-// consume what it captures. Clone out of the capture.
+// Called once per request, so clone what it captures.
 let handler = GraphQLHandler::with_context(schema, move || Ctx {
     pool: pool.clone(),
 });
 ```
 
-The factory is `Fn() -> Q::Context + Send + Sync + 'static`. It takes no
-arguments, so it cannot see the HTTP request: headers, cookies and the
-authenticated user are not reachable from inside it. Put what the resolvers
-need in the context when you build the handler, or read it in a Toxi
-middleware ahead of the endpoint.
+The factory takes no arguments, so it cannot see the HTTP request. If a
+resolver needs headers or the signed-in user, read them in middleware in
+front of the endpoint.
 
-## Where it mounts, and what each method does
+## Mounting at another path
 
 ```rust
 # use juniper::{EmptyMutation, EmptySubscription, RootNode};
@@ -173,77 +146,42 @@ middleware ahead of the endpoint.
 # impl Query { fn ok() -> bool { true } }
 # let schema = RootNode::new(Query, EmptyMutation::<Ctx>::new(), EmptySubscription::<Ctx>::new());
 let handler = GraphQLHandler::new(schema);
-
 let mut router = Router::new();
 
-// POST /graphql, and GET /graphql only if the playground is on
-handler.mount(&mut router).unwrap();
-
-// Or somewhere else. The path must be `&'static str`.
-handler.mount_at(&mut router, "/api/graphql").unwrap();
+handler.mount(&mut router).unwrap();                    // /graphql
+handler.mount_at(&mut router, "/api/graphql").unwrap(); // or your own path
 ```
 
-`mount` is `mount_at(router, "/graphql")`. Both register `POST` on the
-path, which reads the body, parses it as a GraphQL request or a batch of
-them, executes it and answers `application/json`.
+One handler can be mounted more than once.
 
-`GET` is a second route on the same path serving the playground, and it is
-registered only when [the playground](#the-playground) is turned on.
+## The playground
 
-`mount` and `mount_at` take `&self`, so one handler can be mounted more than
-once. Each mount clones the schema, the context factory and the extension
-registry behind an `Arc`, so the copies share one schema rather than
-duplicating it.
+```rust,ignore
+// `schema` as in the quick start
+let handler = GraphQLHandler::new(schema).with_playground(cfg!(debug_assertions));
+```
 
-Execution happens inside `tokio::task::spawn_blocking`. Juniper's executor
-is synchronous and CPU bound; running it inline would hold a Tokio worker
-for the whole query and stall the unrelated connections sharing that worker.
+This adds `GET` on the same path, serving Juniper's playground page. It is
+off by default because it exposes your whole schema. The line above turns it
+on for debug builds only.
 
 ## Batching
 
-The endpoint accepts a single request object or a JSON array of them,
-because it deserialises into `juniper::http::GraphQLBatchRequest`. A single
-object answers with a single object; an array answers with an array, in the
-same order.
+Send a JSON array of requests and you get an array of results back, in the
+same order:
 
 ```json
 [{"query":"{ apiVersion }"}, {"query":"{ healthCheck }"}]
 ```
 
-answers
-
 ```json
 [{"data":{"apiVersion":"1.0"}}, {"data":{"healthCheck":true}}]
 ```
 
-One context is built for the whole batch, not one per element, and the whole
-batch runs inside one `spawn_blocking` call.
-
-## The playground
-
-`with_playground(true)` adds a `GET` on the endpoint returning Juniper's
-playground HTML, generated by
-`juniper::http::playground::playground_source(endpoint, None)`. It is
-pointed at the path the handler is mounted on, so a handler at
-`/api/graphql` serves a playground that posts to `/api/graphql`.
-
-```rust,ignore
-let handler = GraphQLHandler::new(schema).with_playground(cfg!(debug_assertions));
-```
-
-It is off unless you ask for it, and with it off no `GET` route is
-registered at all. The playground introspects the whole schema, which is
-not something to expose by accident, and this crate cannot tell a
-development deployment from a production one: reading an environment
-variable would put the safe state at the mercy of that variable being set,
-so a fresh production container with nothing set would serve it. Turning it
-on is one line, and nothing turns it on for you.
-
 ## Resolver extensions
 
-`ResolverExtension<C>` runs either side of execution. It is generic over the
-context type, so an extension works against whatever context your schema
-uses.
+An extension runs code before and after each request is executed, for
+logging or metrics.
 
 ```rust
 use toxi_graphql::{ResolverExtension, ResolverRegistry};
@@ -277,33 +215,17 @@ impl ResolverExtension<Blog> for Trace {
 let mut registry = ResolverRegistry::new();
 registry.register(Trace);
 assert_eq!(registry.len(), 1);
-assert!(!registry.is_empty());
 
 let handler = GraphQLHandler::new(schema).with_extensions(registry);
 ```
 
-Both trait methods have default empty bodies, so implement only the one you
-want. Extensions run in registration order: `before_execute` for all of them
-before execution, `after_execute` for all of them after.
+Both methods are optional. `request` is the raw request body as text.
+Extensions only observe; to reject a request, use middleware.
 
-What they are handed is the **raw request body**, as text, not the parsed
-query. Juniper does not expose the parsed query document, so if you want the
-operation name you parse the body yourself. They are handed `&C`, the
-context that was built for this request, and `after_execute` gets the same
-context back out of the blocking task, so anything a resolver recorded in it
-is visible.
+## A ready-made context
 
-The hooks return nothing. They observe; they cannot refuse a request or
-change a response. Use Toxi middleware for that.
-
-`with_extensions` replaces the registry wholesale, so build the registry
-first and register everything into it.
-
-## This crate's own Context type
-
-`toxi_graphql::Context` is one option among many, not a requirement. It
-carries typed values by key and, with the `database` feature, an optional
-boxed `toxi_db::Database`:
+If you do not want to write your own, `toxi_graphql::Context` holds typed
+values by key, and with the `database` feature an optional database handle.
 
 ```rust
 use toxi_graphql::Context;
@@ -311,7 +233,6 @@ use toxi_graphql::Context;
 let mut ctx = Context::new();
 ctx.insert_extension("request_id".to_string(), "abc-123".to_string());
 
-assert!(ctx.contains_extension("request_id"));
 assert_eq!(
     ctx.get_extension::<String>("request_id").map(String::as_str),
     Some("abc-123")
@@ -321,38 +242,29 @@ ctx.remove_extension("request_id");
 assert!(!ctx.contains_extension("request_id"));
 ```
 
-`insert_extension` takes anything `'static + Send + Sync`; `get_extension::<T>`
-downcasts and gives `None` when the key is missing or the type does not
-match. It implements `Default`, so a handler over it can use
-`GraphQLHandler::new`.
-
-The `database` feature is on by default and adds the `database` field plus
-`Context::with_database`. Turn it off with `default-features = false` if you
-do not want `toxi-db` in the dependency graph.
-
 ## Errors
 
-| What happened | What the client gets |
+| What happened | Response |
 |---|---|
-| the body could not be read | `Error::BadRequest`, `Failed to read body: ...` |
-| the body is not a GraphQL request or batch | `Error::BadRequest`, `Invalid GraphQL request: ...` |
-| the blocking task panicked or was cancelled | `Error::InternalServerError`, `GraphQL execution failed: ...` |
-| the response could not be serialised | `Error::InternalServerError` |
-| a resolver returned an error | 200 with an `errors` array, the GraphQL way |
+| the body is not a GraphQL request | 400 |
+| execution failed inside the server | 500 |
+| a resolver returned an error | 200 with an `errors` array |
 
-A field that fails is not an HTTP failure. Juniper puts it in the `errors`
-member of a 200 response, which is what a GraphQL client expects.
+A failing field is reported the GraphQL way, inside a 200 response.
 
 ## Subscriptions
 
-Not served. A subscription needs a persistent transport, normally a
-websocket speaking `graphql-transport-ws`, and this crate mounts two HTTP
-routes and nothing else.
+Not served. You can still declare a subscription root, and queries and
+mutations on that schema work, but subscriptions are not reachable over
+this endpoint.
 
-A schema may still declare a subscription root, and most do not:
-`juniper::EmptySubscription::<YourContext>::new()` is the third argument to
-`RootNode::new`. Queries and mutations on a schema with a real subscription
-root work normally; the subscriptions on it are simply not reachable here.
+## Feature flags
+
+| Flag | Default | What it adds |
+|---|---|---|
+| `database` | on | `Context::with_database`, holding a `toxi_db::Database` |
+
+Turn it off with `default-features = false` to leave `toxi-db` out.
 
 [Docs](https://rust-toxi.dev/docs/toxi-graphql) ·
 [Repo](https://github.com/toxi-rs/toxi-graphql) ·

@@ -1,13 +1,8 @@
 //! GraphQL integration for Toxi.
 //!
-//! Mounts any [Juniper] schema on a Toxi router, and the GraphQL playground
-//! alongside it. The schema, its roots and its context are the
-//! application's own types; this crate carries requests to them and
-//! serialises what comes back.
-//!
-//! The only trait your application implements is Juniper's
-//! [`juniper::Context`]. There is no Toxi trait to implement, no derive to
-//! add and no wrapper type to put your schema inside.
+//! Serve any [Juniper] schema from a Toxi router, with an optional
+//! playground page. The only trait you implement is Juniper's
+//! [`juniper::Context`].
 //!
 //! ```rust
 //! use juniper::{EmptyMutation, EmptySubscription, RootNode};
@@ -49,23 +44,15 @@
 //! handler.mount(&mut router).unwrap();
 //! ```
 //!
-//! `mount` registers `POST` on the path, which executes a query or a batch
-//! of them. [`GraphQLHandler::mount_at`] takes the path to use instead of
-//! `/graphql`.
+//! `mount` serves `POST /graphql`, which runs a query or a batch of them.
+//! [`GraphQLHandler::mount_at`] takes another path.
 //!
-//! The playground is a second route, `GET` on the same path, and it is off
-//! unless [`GraphQLHandler::with_playground`] turns it on. It introspects
-//! the whole schema, so it is opt in rather than something a deployment
-//! has to remember to take away.
+//! [`GraphQLHandler::with_playground`] adds `GET` on the same path, serving
+//! the playground page. It is off by default because it exposes the whole
+//! schema.
 //!
-//! Execution runs on [`tokio::task::spawn_blocking`]. Juniper's executor is
-//! synchronous, so running it on the async worker would hold that worker
-//! for the length of the query and stall every other connection sharing it.
-//!
-//! Subscriptions need a websocket transport, and nothing here serves one. A
-//! schema may declare a subscription root, and queries and mutations
-//! against it work; the subscriptions themselves are not reachable over
-//! this endpoint.
+//! Subscriptions are not served. A schema may declare a subscription root,
+//! and its queries and mutations still work.
 //!
 //! [Juniper]: https://docs.rs/juniper
 
