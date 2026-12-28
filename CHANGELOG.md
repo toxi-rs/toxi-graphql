@@ -19,10 +19,25 @@ which remains the full documentation hub.
 
 ### Changed
 
-- `ResolverExtension<C>` and `ResolverRegistry<C>` are generic over your
-  context type. Hooks receive the raw request body.
-- `GraphQLHandler::new` requires the context to implement `Default`.
+- **Breaking:** the playground is no longer served on `GET`. Call
+  `with_playground()` where you want it, and leave it off in production.
+- **Breaking:** `GraphQLHandler` is generic over the query, mutation and
+  subscription roots. Code that named the bare type writes
+  `GraphQLHandler<Query, Mutation, Subscription>` or lets it be inferred
+  from `GraphQLHandler::new(schema)`.
+- **Breaking:** `ResolverExtension<C>` and `ResolverRegistry<C>` are generic
+  over your context type. Add the type parameter to your impls. Hooks
+  receive the raw request body.
+- **Breaking:** `GraphQLHandler::new` requires the context to implement
+  `Default`. Use `with_context` for a context that cannot.
 - Requires toxi-core 4 and toxi-db 4.
+- The minimum supported Rust version is now 1.89.
+
+### Fixed
+
+- An application can serve its own schema. In 3.x the handler was typed on
+  the crate's own roots and context, so any other schema was a type error.
+- The resolver registry runs; the 3.x handler never consulted it.
 
 ## 3.1.1 - 2026-09-25
 
