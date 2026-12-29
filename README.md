@@ -225,7 +225,7 @@ Extensions only observe; to reject a request, use middleware.
 ## A ready-made context
 
 If you do not want to write your own, `toxi_graphql::Context` holds typed
-values by key, and with the `database` feature an optional database handle.
+values by key, and with the `database` feature (off by default) an optional database handle.
 
 ```rust
 use toxi_graphql::Context;
@@ -262,9 +262,11 @@ this endpoint.
 
 | Flag | Default | What it adds |
 |---|---|---|
-| `database` | on | `Context::with_database`, holding a `toxi_db::Database` |
+| `database` | off | `Context::with_database`, holding a `toxi_db::Database` |
 
-Turn it off with `default-features = false` to leave `toxi-db` out.
+A default build does not compile `toxi-db` or any database driver. Turn
+`database` on when the context should carry the database handle. Through
+the facade it comes with the `database` feature.
 
 [Docs](https://rust-toxi.dev/docs/toxi-graphql) ·
 [Repo](https://github.com/toxi-rs/toxi-graphql) ·

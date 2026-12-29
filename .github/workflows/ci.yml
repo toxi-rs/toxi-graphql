@@ -30,5 +30,7 @@ jobs:
           EOF
       - name: Check all targets
         run: cargo check --all-targets
+      - name: Check with the database feature
+        run: cargo check --all-targets --features database
       - name: Run tests
         run: cargo test
