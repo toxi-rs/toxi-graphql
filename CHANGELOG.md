@@ -20,6 +20,7 @@ which remains the full documentation hub.
 ### Changed
 
 - **Breaking:** the `database` feature is off by default, so a default build does not compile `toxi-db` or sqlx. Turn it on for `Context::with_database`; through the facade it comes with `database`.
+- juniper is built without its `bson` feature, so the MongoDB `ObjectId` and `UtcDateTime` scalars are not compiled. A schema that uses them adds `juniper = { version = "0.15", features = ["bson"] }` to its own manifest. The `chrono`, `url`, `uuid` and schema language support are unchanged.
 - Dependencies the crate did not use are gone (`async-trait`, `serde`, `thiserror`, `chrono`, `futures`), tokio is taken with `rt` only, and hyper is a test dependency.
 - **Breaking:** the playground is no longer served on `GET`. Call
   `with_playground()` where you want it, and leave it off in production.
