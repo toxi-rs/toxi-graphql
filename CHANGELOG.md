@@ -40,9 +40,9 @@ Serves any Juniper schema with a per-request context, and builds without databas
 
 ### Fixed
 
-- An application can serve its own schema. In 3.x the handler was typed on
-  the crate's own roots and context, so any other schema was a type error.
-- The resolver registry runs; the 3.x handler never consulted it.
+- An application serves its own schema and context through the generic
+  handler.
+- The resolver registry runs on every request.
 
 ## 3.1.1 - 2026-09-25
 
