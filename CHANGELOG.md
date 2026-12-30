@@ -6,6 +6,8 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-18
 
+Serves any Juniper schema with a per-request context, and builds without database support unless you ask for it.
+
 ### Added
 
 - `GraphQLHandler<Q, M, Sub>` serves any Juniper schema, with the context
